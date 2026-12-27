@@ -61,6 +61,32 @@ static bool spellsPointer(const SwigType *t) {
   return false;
 }
 
+// The template arguments of std::function<(f().bool)> or std::shared_ptr<(q(const).Foo)> have dots of their own, where
+// neither a split at the dots nor taking the parentheses out gives C++.
+static bool hasDotsInArguments(const SwigType *t) {
+  SwigType *base = SwigType_base(t);
+  bool result = Strchr(base, '.') != 0;
+  Delete(base);
+  return result;
+}
+
+// A type's name as C++ spells it, without the reference and the qualifiers in front of it.
+static String *spelledName(const SwigType *t) {
+  SwigType *base = SwigType_base(t);
+  if (hasDotsInArguments(t)) return SwigType_str(base, 0);
+  Replace(base, "(", "", DOH_REPLACE_ANY);
+  Replace(base, ")", "", DOH_REPLACE_ANY);
+  return base;
+}
+
+// Whether the name itself is const, by value or behind a reference: q(const).Foo, r.q(const).Foo.
+static bool endsInConst(const SwigType *t) {
+  SwigType *base = SwigType_base(t);
+  int prefix = Len(t) - Len(base);
+  Delete(base);
+  return prefix >= 9 && strncmp(Char(t) + prefix - 9, "q(const).", 9) == 0;
+}
+
 static SwigType *bareType(const SwigType *t) {
   SwigType *resolved = SwigType_typedef_resolve_all(t);
   if (SwigType_isreference(resolved)) SwigType_del_reference(resolved);
@@ -808,8 +834,12 @@ int EMBIND::classHandler(Node *n) {
       
       for (Node *c = firstChild(n); c; c = nextSibling(c)) {
         String *returnType = Getattr(c, "type");
-        Replace(returnType, "(", "", DOH_REPLACE_ANY);
-        Replace(returnType, ")", "", DOH_REPLACE_ANY);
+        if (returnType && hasDotsInArguments(returnType)) {
+          returnType = SwigType_str(returnType, 0);
+        } else {
+          Replace(returnType, "(", "", DOH_REPLACE_ANY);
+          Replace(returnType, ")", "", DOH_REPLACE_ANY);
+        }
         
         String *name = Getattr(c, "name");
         if (returnType) {
@@ -821,13 +851,10 @@ int EMBIND::classHandler(Node *n) {
           int argnum = 0;
           for (Parm *p = pl; p; p = nextSibling(p), argnum++) {
             String *pName = Getattr(p, "name");
-            String *pTypeSplit = Split(Getattr(p, "type"), '.', -1);
-            String *pType = Getitem(pTypeSplit, Len(pTypeSplit) - 1);
-            Replace(pType, "(", "", DOH_REPLACE_ANY);
-            Replace(pType, ")", "", DOH_REPLACE_ANY);
+            String *pType = spelledName(Getattr(p, "type"));
             String *pTypeAll = NewString("");
             String *pTypeAll2 = NewString("");
-            if (Len(pTypeSplit) > 1 && Strcmp(Getitem(pTypeSplit, Len(pTypeSplit) - 2), "q(const)") == 0) {
+            if (endsInConst(Getattr(p, "type"))) {
               Printf(pTypeAll, "const %s& %s", pType, pName);
               Printf(pTypeAll2, "const %s", pType);
             } else {
@@ -1134,10 +1161,7 @@ int EMBIND::functionWrapper(Node *n) {
       } */
 
       SwigType *spelledType = withoutMemberAliases(tempPType, className);
-      String *pTypeSplit = Split(spelledType, '.', -1);
-      String *pType = Getitem(pTypeSplit, Len(pTypeSplit) - 1);
-      Replace(pType, "(", "", DOH_REPLACE_ANY);
-      Replace(pType, ")", "", DOH_REPLACE_ANY);
+      String *pType = spelledName(spelledType);
       if (spellsPointer(spelledType)) {
         pType = SwigType_str(spelledType, 0);
       }
@@ -1224,12 +1248,9 @@ int EMBIND::functionWrapper(Node *n) {
       }
 
       SwigType *spelledType = withoutMemberAliases(Getattr(p, "type"), className);
-      String *pTypeSplit = Split(spelledType, '.', -1);
-      String *pType = Getitem(pTypeSplit, Len(pTypeSplit) - 1);
-      Replace(pType, "(", "", DOH_REPLACE_ANY);
-      Replace(pType, ")", "", DOH_REPLACE_ANY);
+      String *pType = spelledName(spelledType);
       String *pTypeAll = NewString("");
-      if (Len(pTypeSplit) > 1 && Strcmp(Getitem(pTypeSplit, Len(pTypeSplit) - 2), "q(const)") == 0) {
+      if (endsInConst(spelledType)) {
         String *temp = NewString("");
         Printf(temp, "const %s&", pType);
         pType = temp;
